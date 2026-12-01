@@ -150,8 +150,7 @@ class UpdateRepository(
     suspend fun check(manual: Boolean): Boolean = withContext(Dispatchers.IO) {
         _state.update { it.copy(phase = UpdatePhase.Checking, phaseLabel = "正在检查更新", error = "", permissionRequired = false) }
         try {
-            // 远程清单可能已经过期，顺手补一次；拉不到也不影响内置清单。
-            GithubMirrors.refreshListIfStale(context)
+            // ★ITZ 自有源：不再刷新 GitHub 镜像清单
             val manifest = fetchManifest(manifestMirrorOrder())
                 ?: throw IOException("检查更新失败：所有线路均不可用")
             settings.lastUpdateCheck(System.currentTimeMillis())
@@ -378,31 +377,13 @@ class UpdateRepository(
     }
 
     private suspend fun manifestMirrorOrder(): List<MirrorRoute> {
-        val now = System.currentTimeMillis()
-        val selected = settings.state.first().githubMirror
-        manifestProbeOrder
-            ?.takeIf { now < manifestProbeExpiry && manifestProbeMirror == selected }
-            ?.let { return it }
-        return probeMirrors(MANIFEST_URL, GithubMirrors.candidates(context, MANIFEST_URL, selected)).let { order ->
-            manifestProbeOrder = order
-            manifestProbeMirror = selected
-            manifestProbeExpiry = now + PROBE_TTL_MS
-            order
-        }
+        // ★ITZ 自有源：直连自有页面，不做 GitHub 镜像探查（那些线路对自有域名无意义）
+        return listOf(MirrorRoute("itz-direct", "ITZ自有源", "", MirrorKind.PREFIX, true, 1))
     }
 
     private suspend fun downloadMirrorOrder(target: String): List<MirrorRoute> {
-        val now = System.currentTimeMillis()
-        val selected = settings.state.first().githubMirror
-        downloadProbeOrder
-            ?.takeIf { now < downloadProbeExpiry && downloadProbeMirror == selected }
-            ?.let { return it }
-        return probeMirrors(target, GithubMirrors.candidates(context, target, selected)).let { order ->
-            downloadProbeOrder = order
-            downloadProbeMirror = selected
-            downloadProbeExpiry = now + PROBE_TTL_MS
-            order
-        }
+        // ★ITZ 自有源：安装包来自自有页面，直连下载即可
+        return listOf(MirrorRoute("itz-direct", "ITZ自有源", "", MirrorKind.PREFIX, true, 1))
     }
 
     /** 依次尝试各线路，返回第一个能解析且 schema 正确的更新清单。 */
@@ -457,6 +438,51 @@ class UpdateRepository(
         ) {
             throw IOException("更新包需要 Android ${archiveApplication.minSdkVersion} 或更高版本")
         }
+        // ★ITZ 自有签名校验（与 MusicFreeTV/BroTV 同一套）：下载包签名必须与当前已装应用一致，
+        // 防止升级到 GitHub 上游版（签名不同）或其它来源的包。
+        if (!signatureMatches(context, file)) {
+            throw IOException("更新包与当前应用签名不一致（非 ITZ 修改版），已拒绝安装")
+        }
+    }
+
+    /**
+     * 校验下载 APK 的签名与当前应用签名是否一致（对齐 MusicFreeTV 的实现）。
+     * 用 SHA-256 摘要比对而非原始字节（v1/v2/v3 签名块结构不同会导致同证书字节不同）。
+     * API 28+ 用 signingInfo，旧版用 GET_SIGNATURES；捕 Throwable 防 NoSuchFieldError 崩溃。
+     */
+    private fun signatureMatches(ctx: Context, apkFile: File): Boolean = try {
+        val pm = ctx.packageManager
+        val newSet = signatureDigests(pm, apkFile.absolutePath, installed = false)
+        val curSet = signatureDigests(pm, ctx.packageName, installed = true)
+        val matched = newSet.isNotEmpty() && curSet.isNotEmpty() && newSet.any { it in curSet }
+        Log.i("UpdateRepository", "ITZ sig check matched=$matched new=${newSet.take(2)} cur=${curSet.take(2)}")
+        matched
+    } catch (e: Throwable) {
+        Log.w("UpdateRepository", "ITZ signatureMatches: ${e.message}")
+        false
+    }
+
+    private fun signatureDigests(pm: PackageManager, key: String, installed: Boolean): Set<String> {
+        val out = LinkedHashSet<String>()
+        fun add(sig: Signature?) {
+            if (sig == null) return
+            val bytes = sig.toByteArray() ?: return
+            if (bytes.isEmpty()) return
+            out.add(MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            val pkg = if (installed) pm.getPackageInfo(key, PackageManager.GET_SIGNING_CERTIFICATES)
+            else pm.getPackageArchiveInfo(key, PackageManager.GET_SIGNING_CERTIFICATES)
+            val si = pkg?.signingInfo
+            si?.apkContentsSigners?.forEach { add(it) }
+            si?.signingCertificateHistory?.forEach { add(it) }
+        }
+        @Suppress("DEPRECATION")
+        val legacy = if (installed) pm.getPackageInfo(key, PackageManager.GET_SIGNATURES)
+        else pm.getPackageArchiveInfo(key, PackageManager.GET_SIGNATURES)
+        @Suppress("DEPRECATION")
+        legacy?.signatures?.forEach { add(it) }
+        return out
     }
 
     fun canInstallPackages(): Boolean = UpdateInstallPolicy.canInstallPackages(context)
@@ -692,8 +718,9 @@ class UpdateRepository(
 
     companion object {
         private const val TAG = "UpdateRepository"
-        const val MANIFEST_URL = "https://github.com/mytv-android/myMusic/releases/latest/download/update.json"
-        const val RELEASES_URL = "https://github.com/mytv-android/myMusic/releases"
+        // ★ITZ 自有升级源：不再从 GitHub 探查（上游签名与我们不同，会装回不兼容的包）
+        const val MANIFEST_URL = "https://wbapp-34niucpkbtdve6afvku9vt.app.workbuddy.host/mymusic-download/update.json?sharecode=PDLUXSTO7G"
+        const val RELEASES_URL = "https://wbapp-34niucpkbtdve6afvku9vt.app.workbuddy.host/?sharecode=PDLUXSTO7G"
         private const val USER_AGENT = "myMusic-Android"
         private const val PROBE_TTL_MS = 5 * 60 * 1000L
         private const val PROBE_TIMEOUT_MS = 3_000L
