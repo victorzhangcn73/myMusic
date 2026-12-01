@@ -213,7 +213,11 @@ class UpdateRepository(
         val info = _state.value.info ?: return@withContext false
         val current = _state.value.phase
         if (current == UpdatePhase.Downloading || current == UpdatePhase.Verifying) return@withContext false
-        val directory = File(context.filesDir, "updates").apply { mkdirs() }
+        // ITZ 修改：升级包放外部私有目录 /sdcard/Android/data/<pkg>/files/updates/，
+        // 文件管理器可见（用户要求"下载的安装包要找得到"），对齐 MusicFreeTV/BroTV。
+        // 保留上游的 safeVersion 文件名清洗。
+        val directory = (context.getExternalFilesDir(null)?.let { File(it, "updates") }
+            ?: File(context.filesDir, "updates")).apply { mkdirs() }
         val safeVersion = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val target = File(directory, "myMusic-$safeVersion.apk")
         if (info.size > 0 && directory.usableSpace < info.size + 8L * 1024 * 1024) {
