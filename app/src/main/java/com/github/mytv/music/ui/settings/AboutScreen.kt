@@ -142,7 +142,7 @@ fun AboutScreen(
         else -> "下载后校验 SHA-256"
     }
 
-    SettingsPage(SettingsSection.About, embedded, onBack, subtitle = "版本 ${update.currentVersionName.ifBlank { "1.0" }}（构建 ${update.currentVersionCode}）") {
+    SettingsPage(SettingsSection.About, embedded, onBack, subtitle = "ITZ修改版 ${update.currentVersionName.ifBlank { "1.0" }}（构建 ${update.currentVersionCode}）") {
         item(key = "head", contentType = "appHeader") { AppHeader(update.currentVersionName, update.currentVersionCode) }
         if (showCard && info != null) {
             item(key = "update", contentType = "updateCard") {
@@ -193,16 +193,12 @@ fun AboutScreen(
                     },
                 )
                 ListRow(
-                    title = "GitHub 镜像源",
+                    title = "升级来源",
                     index = 2,
                     count = 9,
-                    onClick = { showMirrorPicker = true },
+                    onClick = null,
                     icon = Icons.Filled.CloudDownload,
-                    summary = when (state.githubMirror) {
-                        GithubMirror.Auto -> "自动测速，选最快的线路"
-                        GithubMirror.Direct -> "直连 github.com"
-                        else -> "优先 ${state.githubMirror.label}，失败按顺序回退"
-                    },
+                    summary = "IT老张自用页面（已停用 GitHub 源，避免签名不一致）",
                 )
                 ListRow(
                     title = "隐私说明",
@@ -468,8 +464,14 @@ private fun AppHeader(versionName: String, versionCode: Long) {
             Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(126.dp))
         }
         Text("myMusic", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.headlineSmall)
+        // ★ITZ 修改版标识（自有签名/自有升级源，与 GitHub 上游版区分）
         Text(
-            "版本 ${versionName.ifBlank { "1.0" }}（构建 $versionCode） · AGPL-3.0",
+            "ITZ修改版 ${versionName.ifBlank { "1.0" }}（构建 $versionCode）",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            "AGPL-3.0 · IT老张的自用软件",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
