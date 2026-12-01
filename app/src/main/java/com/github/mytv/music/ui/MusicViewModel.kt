@@ -1171,11 +1171,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             app.sync.syncIfStaleOnForeground()
         }
-        viewModelScope.launch {
-            // 每次打开 App 都检查更新；发现新版本弹一次更新弹窗等用户确认，不再自动下载
-            uiLaunched.first { it }
-            checkUpdatesInBackground()
-        }
+        // ITZ 修改（2026-12-01 用户要求）：去掉启动时主动检查更新——"发现新版本"弹窗很烦，
+        // 且失败提示条遥控器关不掉。更新只保留「关于与更新」页手动检查（checkForUpdates）。
+        // viewModelScope.launch {
+        //     // 每次打开 App 都检查更新；发现新版本弹一次更新弹窗等用户确认，不再自动下载
+        //     uiLaunched.first { it }
+        //     checkUpdatesInBackground()
+        // }
         // 更新包一进入 Ready 就打开系统安装器，不等人点按钮；界面不在前台（组件在后台起播）时等回到 App 由 onAppForeground 拉起
         viewModelScope.launch {
             updateState.map { it.phase }.distinctUntilChanged().collect { phase ->
@@ -10164,13 +10166,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch { launchUpdateInstaller() }
             }
         }
-        // 没有待安装的更新时定期复查，发现新版本同样弹窗；上次失败也重试一次
-        val phase = updateState.value.phase
-        if ((phase == UpdatePhase.Idle || phase == UpdatePhase.Error) &&
-            SystemClock.elapsedRealtime() - lastUpdateAttemptAt > UPDATE_RECHECK_INTERVAL_MS
-        ) {
-            checkUpdatesInBackground()
-        }
+        // ITZ 修改（2026-12-01 用户要求）：去掉回前台复查更新，同样只保留手动检查。
+        // val phase = updateState.value.phase
+        // if ((phase == UpdatePhase.Idle || phase == UpdatePhase.Error) &&
+        //     SystemClock.elapsedRealtime() - lastUpdateAttemptAt > UPDATE_RECHECK_INTERVAL_MS
+        // ) {
+        //     checkUpdatesInBackground()
+        // }
         resumeIfInterrupted()
     }
 
