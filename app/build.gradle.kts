@@ -2,6 +2,13 @@ import com.android.build.api.variant.FilterConfiguration
 import com.android.build.api.variant.VariantOutputConfiguration
 import java.io.FileInputStream
 import java.util.Properties
+import java.util.Date
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+// ★ITZ 版本名带编译日期（与 MusicFreeTV/BroTV 风格一致），每次构建自动更新，无需手改
+val itzBuildDate = Date()
+val itzStamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(itzBuildDate)
 
 plugins {
     alias(libs.plugins.android.application)
@@ -24,8 +31,8 @@ val userKeystore = project.file(
 )
 val hasReleaseKeystore = userKeystore.exists() || localKeystore.exists()
 
-// ★ITZ 自有版本：与上游 1.1 区分，关于页显示「ITZ修改版 1.0.1」
-val appVersionName = libs.versions.itzVersion.get()
+// ★ITZ 自有版本：带编译日期，与另两个 App 版本名风格一致
+val appVersionName = "${libs.versions.itzVersion.get()}-ITZ-$itzStamp"
 
 android {
     namespace = "com.github.mytv.music"
