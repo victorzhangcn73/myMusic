@@ -24,8 +24,8 @@ val userKeystore = project.file(
 )
 val hasReleaseKeystore = userKeystore.exists() || localKeystore.exists()
 
-// 安装包命名：软件名+版本号（与 myDV 一致）
-val appVersionName = "1.1"
+// ★ITZ 自有版本：与上游 1.1 区分，关于页显示「ITZ修改版 1.0.1」
+val appVersionName = libs.versions.itzVersion.get()
 
 android {
     namespace = "com.github.mytv.music"
