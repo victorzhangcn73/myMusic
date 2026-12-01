@@ -354,8 +354,8 @@ data class MusicUiState(
     val tabletopTop: TabletopTop = TabletopTop.Lyrics,
     val tvProgressStyle: TvProgressStyle = TvProgressStyle.Flush,
     val tvNowPlaying: TvNowPlaying = TvNowPlaying.Always,
-    /** 电视播放时保持屏幕常亮，阻止系统屏保；默认关，见 AppSettings.keepScreenOn。 */
-    val keepScreenOn: Boolean = false,
+    /** 电视播放时保持屏幕常亮，阻止系统屏保；默认开（2026-12-01 ITZ 修改），见 AppSettings.keepScreenOn。 */
+    val keepScreenOn: Boolean = true,
     /** 电视上离开应用后继续播放（后台播放）；默认关，见 AppSettings.tvBackgroundPlay。 */
     val tvBackgroundPlay: Boolean = false,
     val rhythmOffsetMs: Int = 0,
