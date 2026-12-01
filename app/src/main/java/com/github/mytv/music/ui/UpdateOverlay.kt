@@ -277,6 +277,13 @@ private fun UpdatePill(info: UpdateInfo, update: UpdateUiState, progress: () -> 
 @Composable
 private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
+    val tv = LocalAppWindow.current.isTv
+    // ITZ 修改（2026-12-01）：原按钮没有焦点圈，电视遥控器根本聚焦不到，失败提示关不掉。
+    // 现在挂 tvFocusRing 并在电视上出现时把焦点给「关闭」——按 OK 直接收掉，不再赖在屏幕上。
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(tv, update.error) {
+        if (tv) runCatching { closeFocus.requestFocus() }
+    }
     Row(
         modifier
             .clip(RoundedCornerShape(28.dp))
@@ -301,10 +308,16 @@ private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modi
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = actions::downloadUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {
+        TextButton(
+            onClick = actions::downloadUpdate,
+            modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp)),
+        ) {
             Text("重试", color = scheme.onErrorContainer, fontWeight = FontWeight.Bold)
         }
-        IconButton(onClick = actions::dismissUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {
+        IconButton(
+            onClick = actions::dismissUpdate,
+            modifier = Modifier.focusRequester(closeFocus).tvFocusRing(CircleShape),
+        ) {
             Icon(Icons.Filled.Close, "关闭更新提示", tint = scheme.onErrorContainer)
         }
     }
