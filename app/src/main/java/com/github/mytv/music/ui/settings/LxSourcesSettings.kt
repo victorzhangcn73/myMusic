@@ -493,15 +493,7 @@ private fun LxImportSheet(
             )
             Spacer(Modifier.height(16.dp))
             if (mode == "online") {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("脚本地址") },
-                    placeholder = { Text("https://…/latest.js") },
-                    singleLine = true,
-                    enabled = !busy,
-                    // ★TV 焦点修复（2026-12-01，用户定稿）：手机小图标从 trailingIcon 里移到
+                // ★TV 焦点修复（2026-12-01，用户定稿）：手机小图标从 trailingIcon 里移到
                     // 输入框右侧外部——trailingIcon 内的 IconButton 遥控器 D-pad 够不到，
                     // 框外独立 IconButton 可正常聚焦。视觉保持源版小图标风格（不做大按钮）。
                     // 显示条件与源版一致：仅电视（tv）显示手机图标，粘贴图标留在原位。
