@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.util.Log
 import com.github.mytv.music.data.GithubMirror
 import com.github.mytv.music.data.GithubMirrors
+import com.github.mytv.music.data.MirrorKind
 import com.github.mytv.music.data.MirrorRoute
 import com.github.mytv.music.data.NetworkIo
 import com.github.mytv.music.data.SettingsStore
