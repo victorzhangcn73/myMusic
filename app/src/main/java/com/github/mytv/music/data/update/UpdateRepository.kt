@@ -1,5 +1,8 @@
 package com.github.mytv.music.data.update
 
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -8,6 +11,7 @@ import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.github.mytv.music.data.GithubMirror
 import com.github.mytv.music.data.GithubMirrors
 import com.github.mytv.music.data.MirrorKind
@@ -496,17 +500,8 @@ class UpdateRepository(
     /** 提交前重新校验，避免缓存被替换或进程重启后把未验证的字节交给系统。 */
     suspend fun install(file: File): InstallResult {
         _state.update { it.copy(permissionRequired = false, error = "") }
-        if (!canInstallPackages()) {
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Ready,
-                    phaseLabel = "等待安装权限",
-                    permissionRequired = true,
-                    message = "请先允许 myMusic 安装未知来源应用",
-                )
-            }
-            return InstallResult.NeedsPermission
-        }
+        // 注意：不拿 canInstallPackages() 当门槛——部分电视盒子这个接口恒返回 false，
+        // 安装器却能正常安装，拦在门上只会把用户送去一个不存在的设置页（ITZ 定稿，勿改）。
         val info = _state.value.info
         if (info == null) {
             _state.update { it.copy(phase = UpdatePhase.Error, error = "更新信息已失效，请重新检查更新", file = null) }
@@ -527,37 +522,52 @@ class UpdateRepository(
             }
             return InstallResult.Failed
         }
-        return try {
-            withContext(Dispatchers.IO) { commitInstallSession(file) }
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Ready,
-                    phaseLabel = "正在安装",
-                    progress = 1f,
-                    permissionRequired = false,
-                    error = "",
-                    message = if (it.silentInstallExpected) {
-                        "正在通过系统安装更新；若系统仍要求确认，请点击继续"
-                    } else {
-                        "正在通过系统安装更新；系统会弹出安装确认，请点击继续"
-                    },
-                )
-            }
-            InstallResult.Launched
-        } catch (error: Exception) {
-            Log.w(TAG, "PackageInstaller 会话安装失败", error)
-            val needsPermission = !canInstallPackages()
-            val detail = error.message?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Error,
-                    phaseLabel = "",
-                    error = "无法创建系统安装会话$detail",
-                    permissionRequired = needsPermission,
-                )
-            }
-            if (needsPermission) InstallResult.NeedsPermission else InstallResult.Failed
+        // ITZ 定稿的三级拉起链：ACTION_VIEW → ACTION_INSTALL_PACKAGE → PackageInstaller 会话兜底。
+        // 只有全都起不来时才认为真的缺“安装未知来源”授权。
+        val uri = apkInstallUri(file)
+        if (uri != null) {
+            if (startInstallerActivity(Intent.ACTION_VIEW, uri)) return InstallResult.Launched
+            if (startInstallerActivity(Intent.ACTION_INSTALL_PACKAGE, uri)) return InstallResult.Launched
         }
+        if (withContext(Dispatchers.IO) { runCatching { commitInstallSession(file) }.isSuccess }) {
+            return InstallResult.Launched
+        }
+        _state.update { it.copy(permissionRequired = true, error = "请先允许本应用安装未知来源的应用") }
+        return InstallResult.NeedsPermission
+    }
+
+    /**
+     * 安装器 Intent 用的 APK URI。Android 7 起跨应用传 file:// 会抛 FileUriExposedException，
+     * 必须走 FileProvider；Android 6 上部分电视 ROM 的安装器 intent-filter 只声明了 file:
+     * scheme，给 content:// 解析不到 Activity，此时退回 file:// 并把文件开放给安装器进程读取。
+     */
+    @SuppressLint("SetWorldReadable")
+    private fun apkInstallUri(file: File): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }
+                .onFailure { Log.w(TAG, "无法生成更新包的 content URI", it) }
+                .getOrNull()
+        } else {
+            file.parentFile?.apply { setReadable(true, false); setExecutable(true, false) }
+            file.setReadable(true, false)
+            Uri.fromFile(file)
+        }
+
+    /** 用隐式 Action 唤起系统安装器；没有任何 Activity 能承接时返回 false。 */
+    private fun startInstallerActivity(action: String, apkUri: Uri): Boolean = try {
+        val intent = Intent(action)
+            .setDataAndType(apkUri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        // 有 clipData 时授权按 clipData 走，个别 ROM 只认这里不看 setData
+        intent.clipData = ClipData.newRawUri("", apkUri)
+        context.startActivity(intent)
+        true
+    } catch (error: ActivityNotFoundException) {
+        Log.w(TAG, "$action 没有可响应的系统安装器", error)
+        false
+    } catch (error: Exception) {
+        Log.w(TAG, "$action 唤起安装器失败", error)
+        false
     }
 
     /**
