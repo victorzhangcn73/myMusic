@@ -1511,8 +1511,7 @@ data class AppSettings(
     val tabletopTop: TabletopTop = TabletopTop.Lyrics,
     /**
      * 电视播放时给窗口挂 FLAG_KEEP_SCREEN_ON：屏幕不超时，系统屏保就不会启动。
-     * 默认开（2026-12-01 ITZ 修改：电视上屏保跳出会打断播放，这个开关就该默认开；
-     * 用户实测前 LED 屏无 OLED 烧屏风险，息屏听歌、离开应用都不受影响）。
+     * 默认开：电视上放歌屏幕不该自己熄。OLED 有烧屏顾虑的可关掉；息屏听歌、离开应用都不受影响。
      */
     val keepScreenOn: Boolean = true,
     /**
