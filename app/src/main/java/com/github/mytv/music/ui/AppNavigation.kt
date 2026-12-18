@@ -429,8 +429,10 @@ fun MyMusicApp(model: MusicViewModel) {
                 message = message,
                 actionLabel = "在平台打开",
                 withDismissAction = true,
-                // 电视播放页锁住了焦点，遥控器够不到这条提示，不能让它一直挡在控制条上
-                duration = if (window.isTv && state.playerOpen) SnackbarDuration.Long else SnackbarDuration.Indefinite,
+                // 电视上遥控器够不到 Snackbar 的关闭按钮——不止播放页，榜单页等任何页面都一样，
+                // 所以电视一律用有限时长让它自动消失，不能 Indefinite 永久挡在屏幕上关不掉。
+                // 手机/平板有触摸能点到 ×，保持 Indefinite 让用户从容选「在平台打开」。
+                duration = if (window.isTv) SnackbarDuration.Long else SnackbarDuration.Indefinite,
             )
             if (result == SnackbarResult.ActionPerformed) actions.openDeepLink()
             actions.clearNotice()
