@@ -5519,6 +5519,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         generation: Long,
         aggregate: AggregateActiveFeed? = null,
         listening: ActiveFeed? = null,
+        // 全源失败自动跳下一首时带过来的"已跳过"提示与跳过计数（普通调用走默认值，不受影响）
+        skippedNotice: String = "",
+        skipped: Int = 0,
     ): Boolean {
         val player = awaitController()
         restoreJob?.await()
@@ -5553,8 +5556,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             autoMatched = result.autoMatched
             autoNotice = result.notice
             if (ready == null) {
+                val reason = noSourceMessage(playableTrack, result.resolution)
+                // 队列里还有下一首：不要卡在一首全源都放不出的歌上（洛雪兜底也失败时尤其常见），
+                // 自动跳过它继续播下一首，并把"已跳过"提示带给下一首；跳满上限就停下避免整队空转。
+                val next = ordered.getOrNull(startIndex + 1)
+                if (next != null && skipped < MAX_UNPLAYABLE_SKIPS) {
+                    AppLog.w("Player", "《${track.title}》全部音源失败（$reason），自动跳过放下一首《${next.title}》")
+                    return startTrack(
+                        next,
+                        ordered.filterIndexed { i, _ -> i != startIndex },
+                        null, openPlayer, origin,
+                        generation = generation, aggregate = aggregate, listening = listening,
+                        skippedNotice = "已跳过《${track.title}》：$reason",
+                        skipped = skipped + 1,
+                    )
+                }
+                val notice = skippedNotice.ifBlank { reason }
                 base.value = base.value.copy(
-                    playbackNotice = noSourceMessage(playableTrack, result.resolution),
+                    playbackNotice = notice,
                     deepLink = (result.resolution as? Resolution.None)?.deepLink.orEmpty(),
                 )
                 return false
@@ -5609,7 +5628,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             currentTrack = playableTrack,
             currentSource = source,
             playerOpen = (openPlayer && autoOpenPlayer) || base.value.playerOpen,
-            playbackNotice = fallbackNotice,
+            // 自动跳过失败曲目后，"已跳过"提示优先于本首的试听/换源提示
+            playbackNotice = skippedNotice.ifBlank { fallbackNotice },
             error = "",
             deepLink = "",
         )
@@ -8146,8 +8166,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     rememberCanonical(result.track)
                     loadLyrics(resolved)
                 } else {
-                    controller?.pause()
-                    base.value = base.value.copy(playbackNotice = noSourceMessage(result.track, result.resolution))
+                    // 换源也全失败：不要卡在一首放不出的歌上（洛雪兜底也失败时尤其常见），
+                    // 复用队列的跳过逻辑——有下一首就往下播，没有或跳过太多次才暂停留提示。
+                    skipUnplayable(index, result.track.title, noSourceMessage(result.track, result.resolution))
                 }
                 failoverInProgress = false
             }
