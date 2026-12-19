@@ -1,18 +1,20 @@
 package com.github.mytv.music.data.update
 
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
-import android.os.StrictMode
 import android.util.Log
-import android.widget.Toast
 import androidx.core.content.FileProvider
-import com.github.mytv.music.ForegroundActivity
 import com.github.mytv.music.data.GithubMirror
 import com.github.mytv.music.data.GithubMirrors
+import com.github.mytv.music.data.MirrorKind
 import com.github.mytv.music.data.MirrorRoute
 import com.github.mytv.music.data.NetworkIo
 import com.github.mytv.music.data.SettingsStore
@@ -87,7 +89,7 @@ data class UpdateInfo(
     val notes: List<String>,
 )
 
-enum class UpdatePhase { Idle, Checking, Available, Downloading, Verifying, Ready, WaitingInstaller, Error }
+enum class UpdatePhase { Idle, Checking, Available, Downloading, Verifying, Ready, Error }
 
 data class UpdateUiState(
     val currentVersionName: String = "",
@@ -134,14 +136,6 @@ class UpdateRepository(
     @Volatile
     private var downloadCancelled = false
 
-    /** 这次安装是否已经改用过 ROM 自带的系统安装器兜底；每开始一次新安装重置。 */
-    @Volatile
-    private var installFallbackTried = false
-
-    /** 安装会话失败时不在前台，先记下来，回到应用再拉起系统安装器（后台 startActivity 会被系统拦掉）。 */
-    @Volatile
-    private var installFallbackPending = false
-
     init {
         val info = currentPackageInfo()
         _state.value = UpdateUiState(
@@ -162,8 +156,7 @@ class UpdateRepository(
     suspend fun check(manual: Boolean): Boolean = withContext(Dispatchers.IO) {
         _state.update { it.copy(phase = UpdatePhase.Checking, phaseLabel = "正在检查更新", error = "", permissionRequired = false) }
         try {
-            // 远程清单可能已经过期，顺手补一次；拉不到也不影响内置清单。
-            GithubMirrors.refreshListIfStale(context)
+            // ★ITZ 自有源：不再刷新 GitHub 镜像清单
             val manifest = fetchManifest(manifestMirrorOrder())
                 ?: throw IOException("检查更新失败：所有线路均不可用")
             settings.lastUpdateCheck(System.currentTimeMillis())
@@ -226,7 +219,11 @@ class UpdateRepository(
         val info = _state.value.info ?: return@withContext false
         val current = _state.value.phase
         if (current == UpdatePhase.Downloading || current == UpdatePhase.Verifying) return@withContext false
-        val directory = File(context.filesDir, "updates").apply { mkdirs() }
+        // ITZ 修改：升级包放外部私有目录 /sdcard/Android/data/<pkg>/files/updates/，
+        // 文件管理器可见（用户要求"下载的安装包要找得到"），对齐 MusicFreeTV/BroTV。
+        // 保留上游的 safeVersion 文件名清洗。
+        val directory = (context.getExternalFilesDir(null)?.let { File(it, "updates") }
+            ?: File(context.filesDir, "updates")).apply { mkdirs() }
         val safeVersion = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val target = File(directory, "myMusic-$safeVersion.apk")
         if (info.size > 0 && directory.usableSpace < info.size + 8L * 1024 * 1024) {
@@ -271,8 +268,6 @@ class UpdateRepository(
             if (!downloaded) throw lastError ?: IOException("下载已取消")
             _state.update { it.copy(phase = UpdatePhase.Verifying, phaseLabel = "正在校验 SHA-256", progress = 1f) }
             verifyApk(target, info)
-            installFallbackTried = false
-            installFallbackPending = false
             _state.update {
                 it.copy(
                     phase = UpdatePhase.Ready,
@@ -392,31 +387,13 @@ class UpdateRepository(
     }
 
     private suspend fun manifestMirrorOrder(): List<MirrorRoute> {
-        val now = System.currentTimeMillis()
-        val selected = settings.state.first().githubMirror
-        manifestProbeOrder
-            ?.takeIf { now < manifestProbeExpiry && manifestProbeMirror == selected }
-            ?.let { return it }
-        return probeMirrors(MANIFEST_URL, GithubMirrors.candidates(context, MANIFEST_URL, selected)).let { order ->
-            manifestProbeOrder = order
-            manifestProbeMirror = selected
-            manifestProbeExpiry = now + PROBE_TTL_MS
-            order
-        }
+        // ★ITZ 自有源：直连自有页面，不做 GitHub 镜像探查（那些线路对自有域名无意义）
+        return listOf(MirrorRoute("itz-direct", "ITZ自有源", "", MirrorKind.PREFIX, true, 1))
     }
 
     private suspend fun downloadMirrorOrder(target: String): List<MirrorRoute> {
-        val now = System.currentTimeMillis()
-        val selected = settings.state.first().githubMirror
-        downloadProbeOrder
-            ?.takeIf { now < downloadProbeExpiry && downloadProbeMirror == selected }
-            ?.let { return it }
-        return probeMirrors(target, GithubMirrors.candidates(context, target, selected)).let { order ->
-            downloadProbeOrder = order
-            downloadProbeMirror = selected
-            downloadProbeExpiry = now + PROBE_TTL_MS
-            order
-        }
+        // ★ITZ 自有源：安装包来自自有页面，直连下载即可
+        return listOf(MirrorRoute("itz-direct", "ITZ自有源", "", MirrorKind.PREFIX, true, 1))
     }
 
     /** 依次尝试各线路，返回第一个能解析且 schema 正确的更新清单。 */
@@ -471,6 +448,51 @@ class UpdateRepository(
         ) {
             throw IOException("更新包需要 Android ${archiveApplication.minSdkVersion} 或更高版本")
         }
+        // ★ITZ 自有签名校验（与 MusicFreeTV/BroTV 同一套）：下载包签名必须与当前已装应用一致，
+        // 防止升级到 GitHub 上游版（签名不同）或其它来源的包。
+        if (!signatureMatches(context, file)) {
+            throw IOException("更新包与当前应用签名不一致（非 ITZ 修改版），已拒绝安装")
+        }
+    }
+
+    /**
+     * 校验下载 APK 的签名与当前应用签名是否一致（对齐 MusicFreeTV 的实现）。
+     * 用 SHA-256 摘要比对而非原始字节（v1/v2/v3 签名块结构不同会导致同证书字节不同）。
+     * API 28+ 用 signingInfo，旧版用 GET_SIGNATURES；捕 Throwable 防 NoSuchFieldError 崩溃。
+     */
+    private fun signatureMatches(ctx: Context, apkFile: File): Boolean = try {
+        val pm = ctx.packageManager
+        val newSet = signatureDigests(pm, apkFile.absolutePath, installed = false)
+        val curSet = signatureDigests(pm, ctx.packageName, installed = true)
+        val matched = newSet.isNotEmpty() && curSet.isNotEmpty() && newSet.any { it in curSet }
+        Log.i("UpdateRepository", "ITZ sig check matched=$matched new=${newSet.take(2)} cur=${curSet.take(2)}")
+        matched
+    } catch (e: Throwable) {
+        Log.w("UpdateRepository", "ITZ signatureMatches: ${e.message}")
+        false
+    }
+
+    private fun signatureDigests(pm: PackageManager, key: String, installed: Boolean): Set<String> {
+        val out = LinkedHashSet<String>()
+        fun add(sig: Signature?) {
+            if (sig == null) return
+            val bytes = sig.toByteArray() ?: return
+            if (bytes.isEmpty()) return
+            out.add(MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            val pkg = if (installed) pm.getPackageInfo(key, PackageManager.GET_SIGNING_CERTIFICATES)
+            else pm.getPackageArchiveInfo(key, PackageManager.GET_SIGNING_CERTIFICATES)
+            val si = pkg?.signingInfo
+            si?.apkContentsSigners?.forEach { add(it) }
+            si?.signingCertificateHistory?.forEach { add(it) }
+        }
+        @Suppress("DEPRECATION")
+        val legacy = if (installed) pm.getPackageInfo(key, PackageManager.GET_SIGNATURES)
+        else pm.getPackageArchiveInfo(key, PackageManager.GET_SIGNATURES)
+        @Suppress("DEPRECATION")
+        legacy?.signatures?.forEach { add(it) }
+        return out
     }
 
     fun canInstallPackages(): Boolean = UpdateInstallPolicy.canInstallPackages(context)
@@ -478,20 +500,8 @@ class UpdateRepository(
     /** 提交前重新校验，避免缓存被替换或进程重启后把未验证的字节交给系统。 */
     suspend fun install(file: File): InstallResult {
         _state.update { it.copy(permissionRequired = false, error = "") }
-        // 每次新安装都有一次换系统安装器兜底的机会；用户点重试也一样。
-        installFallbackTried = false
-        installFallbackPending = false
-        if (!canInstallPackages()) {
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Ready,
-                    phaseLabel = "等待安装权限",
-                    permissionRequired = true,
-                    message = "请先允许 myMusic 安装未知来源应用",
-                )
-            }
-            return InstallResult.NeedsPermission
-        }
+        // 注意：不拿 canInstallPackages() 当门槛——部分电视盒子这个接口恒返回 false，
+        // 安装器却能正常安装，拦在门上只会把用户送去一个不存在的设置页（ITZ 定稿，勿改）。
         val info = _state.value.info
         if (info == null) {
             _state.update { it.copy(phase = UpdatePhase.Error, error = "更新信息已失效，请重新检查更新", file = null) }
@@ -512,40 +522,52 @@ class UpdateRepository(
             }
             return InstallResult.Failed
         }
-        return try {
-            withContext(Dispatchers.IO) {
-                deleteExportedCopy(file)
-                commitInstallSession(file)
-            }
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Ready,
-                    phaseLabel = "正在安装",
-                    progress = 1f,
-                    permissionRequired = false,
-                    error = "",
-                    message = if (it.silentInstallExpected) {
-                        "正在通过系统安装更新；若系统仍要求确认，请点击继续"
-                    } else {
-                        "正在通过系统安装更新；系统会弹出安装确认，请点击继续"
-                    },
-                )
-            }
-            InstallResult.Launched
-        } catch (error: Exception) {
-            Log.w(TAG, "PackageInstaller 会话安装失败", error)
-            val needsPermission = !canInstallPackages()
-            val detail = error.message?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
-            _state.update {
-                it.copy(
-                    phase = UpdatePhase.Error,
-                    phaseLabel = "",
-                    error = "无法创建系统安装会话$detail",
-                    permissionRequired = needsPermission,
-                )
-            }
-            if (needsPermission) InstallResult.NeedsPermission else InstallResult.Failed
+        // ITZ 定稿的三级拉起链：ACTION_VIEW → ACTION_INSTALL_PACKAGE → PackageInstaller 会话兜底。
+        // 只有全都起不来时才认为真的缺“安装未知来源”授权。
+        val uri = apkInstallUri(file)
+        if (uri != null) {
+            if (startInstallerActivity(Intent.ACTION_VIEW, uri)) return InstallResult.Launched
+            if (startInstallerActivity(Intent.ACTION_INSTALL_PACKAGE, uri)) return InstallResult.Launched
         }
+        if (withContext(Dispatchers.IO) { runCatching { commitInstallSession(file) }.isSuccess }) {
+            return InstallResult.Launched
+        }
+        _state.update { it.copy(permissionRequired = true, error = "请先允许本应用安装未知来源的应用") }
+        return InstallResult.NeedsPermission
+    }
+
+    /**
+     * 安装器 Intent 用的 APK URI。Android 7 起跨应用传 file:// 会抛 FileUriExposedException，
+     * 必须走 FileProvider；Android 6 上部分电视 ROM 的安装器 intent-filter 只声明了 file:
+     * scheme，给 content:// 解析不到 Activity，此时退回 file:// 并把文件开放给安装器进程读取。
+     */
+    @SuppressLint("SetWorldReadable")
+    private fun apkInstallUri(file: File): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }
+                .onFailure { Log.w(TAG, "无法生成更新包的 content URI", it) }
+                .getOrNull()
+        } else {
+            file.parentFile?.apply { setReadable(true, false); setExecutable(true, false) }
+            file.setReadable(true, false)
+            Uri.fromFile(file)
+        }
+
+    /** 用隐式 Action 唤起系统安装器；没有任何 Activity 能承接时返回 false。 */
+    private fun startInstallerActivity(action: String, apkUri: Uri): Boolean = try {
+        val intent = Intent(action)
+            .setDataAndType(apkUri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        // 有 clipData 时授权按 clipData 走，个别 ROM 只认这里不看 setData
+        intent.clipData = ClipData.newRawUri("", apkUri)
+        context.startActivity(intent)
+        true
+    } catch (error: ActivityNotFoundException) {
+        Log.w(TAG, "$action 没有可响应的系统安装器", error)
+        false
+    } catch (error: Exception) {
+        Log.w(TAG, "$action 唤起安装器失败", error)
+        false
     }
 
     /**
@@ -616,99 +638,27 @@ class UpdateRepository(
                     message = "更新包已安装，应用即将重启",
                 )
             }
-            else -> {
-                val permissionMissing =
-                    status == PackageInstaller.STATUS_FAILURE_BLOCKED && !canInstallPackages()
-                _state.update {
-                    it.copy(
-                        phase = UpdatePhase.Error,
-                        phaseLabel = "",
-                        error = UpdateInstallPolicy.describeStatus(status, message),
-                        permissionRequired = permissionMissing,
-                        message = "",
-                    )
-                }
-                // 会话被取消/拒绝时别停在“安装已取消”上等用户再点一次，直接换系统安装器兜底。
-                if (!permissionMissing && _state.value.file != null &&
-                    UpdateInstallPolicy.worthSystemInstallerFallback(status)
-                ) {
-                    fallbackToSystemInstaller()
-                }
-            }
-        }
-    }
-
-    /**
-     * PackageInstaller 会话没装成时改用 ROM 自带的系统安装器。
-     * 先进入等待安装阶段并清掉旧通知，再依次尝试 content:// 与 file://；两种 URI 都失败时
-     * 保留私有目录里的待安装 APK，只提示用户稍后重试。
-     */
-    fun fallbackToSystemInstaller() {
-        if (installFallbackTried) {
-            installFallbackPending = false
-            return
-        }
-        val file = _state.value.file ?: run {
-            installFallbackPending = false
-            return
-        }
-        installFallbackPending = false
-        InstallStatusReceiver.cancelNotification(context)
-        _state.update {
-            it.copy(
-                phase = UpdatePhase.WaitingInstaller,
-                phaseLabel = "等待系统安装",
-                permissionRequired = false,
-                error = "",
-                message = "正在打开系统安装器",
-            )
-        }
-        if (ForegroundActivity.get() == null) {
-            installFallbackPending = true
-            return
-        }
-        installFallbackTried = true
-        deleteExportedCopy(file)
-        if (handOffToSystemInstaller(file)) {
-            _state.update {
+            else -> _state.update {
                 it.copy(
-                    phase = UpdatePhase.WaitingInstaller,
-                    phaseLabel = "等待系统安装",
-                    permissionRequired = false,
-                    error = "",
-                    message = "系统安装没有完成，已改用系统安装器打开更新包，请按提示继续",
+                    phase = UpdatePhase.Error,
+                    phaseLabel = "",
+                    error = UpdateInstallPolicy.describeStatus(status, message),
+                    permissionRequired = status == PackageInstaller.STATUS_FAILURE_BLOCKED && !canInstallPackages(),
+                    message = "",
                 )
             }
-            return
         }
-        _state.update {
-            it.copy(
-                phase = UpdatePhase.Error,
-                phaseLabel = "",
-                permissionRequired = false,
-                error = SYSTEM_INSTALLER_UNAVAILABLE,
-                message = "",
-            )
-        }
-        Toast.makeText(context, SYSTEM_INSTALLER_UNAVAILABLE, Toast.LENGTH_LONG).show()
-    }
-
-    /** 安装会话失败时应用不在前台（系统安装器盖在前面）；回到应用后补一次兜底安装。返回是否接手了这次失败。 */
-    fun resumeFallbackIfPending(): Boolean {
-        if (!installFallbackPending) return false
-        fallbackToSystemInstaller()
-        return true
     }
 
     /**
      * 打开“安装未知应用”授权页。各 ROM 的设置页面不一样，按带包名的专用页 → 不带包名的同名页
-     * → 安全设置页 → 应用详情页逐级退，全部没有时直接把更新包交给系统安装器。
+     * → 安全设置页 → 应用详情页逐级退，全部没有时把更新包交给系统安装器，再不行才导出文件提示手动安装。
      */
     suspend fun openInstallPermissionSettings(): Boolean {
         for (intent in installPermissionIntents()) {
             if (tryStartActivity(intent)) return true
         }
-        fallbackToSystemInstaller()
+        manualInstallTip()
         return false
     }
 
@@ -734,46 +684,62 @@ class UpdateRepository(
         false
     }
 
+    /** 授权页不可用时的后备：先把更新包交给系统安装器，拉不起来才把更新包放到外部目录，让用户用文件管理器装。 */
+    suspend fun exportForManualInstall() = manualInstallTip()
+
+    private suspend fun manualInstallTip() {
+        val file = _state.value.file ?: return
+        if (handOffToSystemInstaller(file)) {
+            _state.update {
+                it.copy(
+                    phase = UpdatePhase.Ready,
+                    phaseLabel = "等待系统安装",
+                    permissionRequired = false,
+                    error = "",
+                    message = "已打开系统安装器，请按系统提示完成安装",
+                )
+            }
+            return
+        }
+        val savedPath = withContext(Dispatchers.IO) { exportApkForManualInstall(file) }
+        val tip = if (savedPath != null) {
+            "这个系统没有可用的安装器，更新包已保存到 $savedPath，请用文件管理器安装"
+        } else {
+            "这个系统没有可用的安装器，请通过应用市场或 U 盘安装更新包"
+        }
+        _state.update { state -> state.copy(permissionRequired = false, error = tip) }
+    }
+
     /**
      * 把已下载的更新包以 content:// 交给 ROM 自己的安装器界面。有的电视 ROM 不注册「安装未知应用」
      * 授权页，但 APK 安装界面是有的（应用市场都靠它装应用）；安装以安装器自己的身份进行，
-     * 不受本应用 appop 的限制。content:// 拉不起来时再按旧 ROM 的兼容方式尝试 file://。
+     * 不受本应用 appop 的限制。返回是否成功拉起。
      */
     @Suppress("DEPRECATION")
     private fun handOffToSystemInstaller(file: File): Boolean {
-        val contentUri = runCatching {
+        val uri = runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        }.getOrNull()
-        if (contentUri != null && launchSystemInstaller(contentUri, grantRead = true)) return true
-
-        // 少数电视 ROM 不认 content://，但还能接受旧式 file://；先关闭 VM 的 file URI 暴露检查。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
-        }
-        return launchSystemInstaller(Uri.fromFile(file), grantRead = false)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun launchSystemInstaller(uri: Uri, grantRead: Boolean): Boolean {
+        }.getOrNull() ?: return false
         val intents = listOf(
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, APK_MIME),
             Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri, APK_MIME),
         )
         for (intent in intents) {
-            var flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            if (grantRead) flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            if (tryStartActivity(intent.addFlags(flags))) return true
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (tryStartActivity(intent)) return true
         }
         return false
     }
 
-    /** 清掉旧版本曾经导出到外部目录的同名更新包；待安装包始终保留在应用私有目录。 */
-    private fun deleteExportedCopy(file: File) {
-        val directory = context.getExternalFilesDir(null) ?: return
-        val exported = File(directory, file.name)
-        if (!exported.exists()) return
-        runCatching { exported.delete() }
-            .onFailure { Log.w(TAG, "清理旧版本导出的更新包失败", it) }
+    /** 把更新包复制到外部目录供文件管理器安装，返回路径；失败返回 null。 */
+    private fun exportApkForManualInstall(file: File): String? = try {
+        val directory = context.getExternalFilesDir(null) ?: context.filesDir
+        val target = File(directory, file.name)
+        file.copyTo(target, overwrite = true)
+        target.absolutePath
+    } catch (error: Exception) {
+        Log.w(TAG, "导出更新包失败", error)
+        null
     }
 
     fun openReleasePage() {
@@ -792,7 +758,6 @@ class UpdateRepository(
      * 安装权限卡片只是收起来，更新包留在私有目录里，下次安装或关于页还能直接用。
      */
     fun dismissUpdate() {
-        installFallbackPending = false
         _state.update {
             if (it.phase == UpdatePhase.Error) {
                 it.copy(phase = UpdatePhase.Idle, info = null, error = "", permissionRequired = false)
@@ -804,11 +769,11 @@ class UpdateRepository(
 
     companion object {
         private const val TAG = "UpdateRepository"
-        const val MANIFEST_URL = "https://github.com/mytv-android/myMusic/releases/latest/download/update.json"
-        const val RELEASES_URL = "https://github.com/mytv-android/myMusic/releases"
+        // ★ITZ 自有升级源：不再从 GitHub 探查（上游签名与我们不同，会装回不兼容的包）
+        const val MANIFEST_URL = "https://wbapp-34niucpkbtdve6afvku9vt.app.workbuddy.host/mymusic-download/update.json?sharecode=PDLUXSTO7G"
+        const val RELEASES_URL = "https://wbapp-34niucpkbtdve6afvku9vt.app.workbuddy.host/?sharecode=PDLUXSTO7G"
         private const val USER_AGENT = "myMusic-Android"
         private const val APK_MIME = "application/vnd.android.package-archive"
-        private const val SYSTEM_INSTALLER_UNAVAILABLE = "系统安装器无法启动，请稍后重试更新"
         private const val PROBE_TTL_MS = 5 * 60 * 1000L
         private const val PROBE_TIMEOUT_MS = 3_000L
 

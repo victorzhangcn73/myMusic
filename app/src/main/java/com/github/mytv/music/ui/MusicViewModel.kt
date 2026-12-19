@@ -1197,26 +1197,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             app.sync.syncIfStaleOnForeground()
         }
+        // ITZ 修改（2026-12-01 用户要求）：去掉启动时主动检查更新——"发现新版本"弹窗很烦，
+        // 且失败提示条遥控器关不掉。更新只保留「关于与更新」页手动检查（checkForUpdates）。
+        // viewModelScope.launch {
+        //     // 每次打开 App 都检查更新；发现新版本弹一次更新弹窗等用户确认，不再自动下载
+        //     uiLaunched.first { it }
+        //     checkUpdatesInBackground()
+        // }
+        // 更新包一进入 Ready 就打开系统安装器，不等人点按钮；界面不在前台（组件在后台起播）时等回到 App 由 onAppForeground 拉起
         viewModelScope.launch {
-            // 每次打开 App 都检查更新；发现新版本弹一次更新弹窗等用户确认，不再自动下载
-            uiLaunched.first { it }
-            checkUpdatesInBackground()
-        }
-        // 更新包一进入 Ready 就打开系统安装器，不等人点按钮。同一个更新包只自动拉起一次：
-        // install() 自己也会把阶段写成 Ready，重试时若再自动拉起，第二个会话会 abandon 掉第一个，
-        // 系统就回一个“安装已取消”。界面不在前台时等回到 App 由 onAppForeground 处理。
-        viewModelScope.launch {
-            var autoInstalledFile: File? = null
             updateState.map { it.phase }.distinctUntilChanged().collect { phase ->
-                // 重新下载（例如上次安装失败后重下）时清掉标记，新下好的包仍要自动拉起安装。
-                if (phase == UpdatePhase.Downloading || phase == UpdatePhase.Verifying) autoInstalledFile = null
-                val file = updateState.value.file
-                if (phase == UpdatePhase.Ready && file != null && file != autoInstalledFile &&
-                    ForegroundActivity.get() != null
-                ) {
-                    autoInstalledFile = file
-                    launchUpdateInstaller()
-                }
+                if (phase == UpdatePhase.Ready && ForegroundActivity.get() != null) launchUpdateInstaller()
             }
         }
         // 当前形状由播放层抽：切歌、改形状设置时抽好，播放页和桌面小组件读同一个值
@@ -10401,7 +10392,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         when (updateState.value.phase) {
             UpdatePhase.Downloading, UpdatePhase.Verifying -> return
             // 已经下好就只负责安装；下载成功但安装失败的文件也留着，重试不重复下载。
-            UpdatePhase.Ready, UpdatePhase.WaitingInstaller -> {
+            UpdatePhase.Ready -> {
                 installUpdate()
                 return
             }
@@ -10461,10 +10452,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun openInstallPermission() {
         viewModelScope.launch {
             if (installPermissionAttempts++ < MAX_INSTALL_PERMISSION_ATTEMPTS) {
-                // 回来时要再试一次安装；设置页打不开时 openInstallPermissionSettings 已转交系统安装器
+                // 回来时要再试一次安装；设置页打不开时 openInstallPermissionSettings 已转交系统安装器或手动安装提示
                 pendingUpdateInstall = app.update.openInstallPermissionSettings()
             } else {
-                app.update.fallbackToSystemInstaller()
+                app.update.exportForManualInstall()
             }
         }
     }
@@ -10504,16 +10495,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch { launchUpdateInstaller() }
             }
         }
-        // 安装会话失败时被系统安装器挡在前台，回到应用补一次“换系统安装器”的兜底安装；
-        // 这次失败先按兜底处理，不再顺手重新检查更新，免得错误状态被复查覆盖。
-        val fallbackResumed = app.update.resumeFallbackIfPending()
-        // 没有待安装的更新时定期复查，发现新版本同样弹窗；上次失败也重试一次
-        val phase = updateState.value.phase
-        if (!fallbackResumed && (phase == UpdatePhase.Idle || phase == UpdatePhase.Error) &&
-            SystemClock.elapsedRealtime() - lastUpdateAttemptAt > UPDATE_RECHECK_INTERVAL_MS
-        ) {
-            checkUpdatesInBackground()
-        }
+        // ITZ 修改（2026-12-01 用户要求）：去掉回前台复查更新，同样只保留手动检查。
+        // val phase = updateState.value.phase
+        // if ((phase == UpdatePhase.Idle || phase == UpdatePhase.Error) &&
+        //     SystemClock.elapsedRealtime() - lastUpdateAttemptAt > UPDATE_RECHECK_INTERVAL_MS
+        // ) {
+        //     checkUpdatesInBackground()
+        // }
         resumeIfInterrupted()
     }
 
