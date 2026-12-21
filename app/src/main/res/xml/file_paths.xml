@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <external-files-path name="updates_ext" path="updates/" />
     <cache-path name="updates" path="updates/" />
     <!-- 已下载并校验的更新包；授权页打不开时以 content:// 交给 ROM 自己的安装器 -->
     <files-path name="update-downloads" path="updates/" />
