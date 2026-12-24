@@ -90,7 +90,7 @@ fun UpdateOverlay(
 ) {
     val info = update.info ?: return
     val failure = update.phase == UpdatePhase.Error && update.error.isNotBlank()
-    // Ready / WaitingInstaller 不在这里显示：校验完 ViewModel 立刻拉起系统安装器，拦下时走权限卡片，起不来时走失败提示
+    // Ready 不在这里显示：校验完 ViewModel 立刻拉起系统安装器，拦下时走权限卡片，起不来时走失败提示
     val running = update.phase == UpdatePhase.Downloading || update.phase == UpdatePhase.Verifying
     var reminderVisible by remember(prompt, info.versionCode) { mutableStateOf(prompt == UpdatePrompt.Reminder) }
     LaunchedEffect(prompt, info.versionCode) {
@@ -106,13 +106,9 @@ fun UpdateOverlay(
     val strip = window.isPhone
     val tv = window.isTv
     val actionFocus = remember { FocusRequester() }
-    val failureFocus = remember { FocusRequester() }
     // 浮层出现时原焦点往往已经跟着下载按钮消失，必须重试到卡片真正挂上焦点
     LaunchedEffect(update.permissionRequired, tv) {
         if (update.permissionRequired && tv) actionFocus.requestFocusWithRetry()
-    }
-    LaunchedEffect(failure, update.permissionRequired, tv) {
-        if (failure && !update.permissionRequired && tv) failureFocus.requestFocusWithRetry()
     }
     // 不拦截触摸：只有浮层本身占的位置能点到，其余手势照常落到下面的页面
     Box(Modifier.fillMaxSize()) {
@@ -122,7 +118,7 @@ fun UpdateOverlay(
             .then(if (strip) Modifier.fillMaxWidth() else Modifier.width(PillWidth))
         when {
             update.permissionRequired -> InstallPermissionCard(info, actions, actionFocus, slot)
-            failure -> UpdateFailurePill(update, actions, failureFocus, slot)
+            failure -> UpdateFailurePill(update, actions, slot)
             reminder -> UpdateReminderPill(info, actions, slot)
             else -> UpdatePill(info, update, progress, slot)
         }
@@ -288,8 +284,15 @@ private fun UpdatePill(info: UpdateInfo, update: UpdateUiState, progress: () -> 
 
 /** 下载失败的提示：说明原因，可以重试，也可以先收起继续用。 */
 @Composable
-private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, actionFocus: FocusRequester, modifier: Modifier) {
+private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
+    val tv = LocalAppWindow.current.isTv
+    // ITZ 修改（2026-12-01）：原按钮没有焦点圈，电视遥控器根本聚焦不到，失败提示关不掉。
+    // 现在挂 tvFocusRing 并在电视上出现时把焦点给「关闭」——按 OK 直接收掉，不再赖在屏幕上。
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(tv, update.error) {
+        if (tv) runCatching { closeFocus.requestFocus() }
+    }
     Row(
         modifier
             .clip(RoundedCornerShape(28.dp))
@@ -316,11 +319,14 @@ private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, acti
         }
         TextButton(
             onClick = actions::downloadUpdate,
-            modifier = Modifier.focusRequester(actionFocus).tvFocusRing(CircleShape),
+            modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp)),
         ) {
             Text("重试", color = scheme.onErrorContainer, fontWeight = FontWeight.Bold)
         }
-        IconButton(onClick = actions::dismissUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {
+        IconButton(
+            onClick = actions::dismissUpdate,
+            modifier = Modifier.focusRequester(closeFocus).tvFocusRing(CircleShape),
+        ) {
             Icon(Icons.Filled.Close, "关闭更新提示", tint = scheme.onErrorContainer)
         }
     }
