@@ -35,12 +35,7 @@ class InstallStatusReceiver : BroadcastReceiver() {
                 val launched = ForegroundActivity.get() != null && runCatching {
                     context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }.isSuccess
-                if (!launched) {
-                    val handled = app?.update?.fallbackToSystemInstaller() == true
-                    if (!handled) {
-                        showFailureNotification(context, "系统安装确认界面无法打开，请打开 myMusic 重试更新")
-                    }
-                }
+                if (!launched) showConfirmationNotification(context, confirm)
             }
             PackageInstaller.STATUS_SUCCESS -> app?.update?.onInstallStatus(status, message)
             else -> {
@@ -149,13 +144,6 @@ class InstallStatusReceiver : BroadcastReceiver() {
         const val ACTION_INSTALL_STATUS = "com.mytv.mymusic.action.INSTALL_STATUS"
         private const val CHANNEL_ID = "update_install"
         private const val NOTIFICATION_ID = 0x6d70
-
-        /** 转入系统安装器兜底前清掉旧的确认或失败通知，避免两条安装提示同时存在。 */
-        internal fun cancelNotification(context: Context) {
-            runCatching {
-                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
-            }
-        }
 
         /** 显式组件 + 可变标志：Android 14 禁止隐式 mutable PendingIntent。 */
         fun resultPendingIntent(context: Context, sessionId: Int): PendingIntent {

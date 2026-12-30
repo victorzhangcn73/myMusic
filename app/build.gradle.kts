@@ -2,6 +2,13 @@ import com.android.build.api.variant.FilterConfiguration
 import com.android.build.api.variant.VariantOutputConfiguration
 import java.io.FileInputStream
 import java.util.Properties
+import java.util.Date
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+// ★ITZ 版本名带编译日期（与 MusicFreeTV/BroTV 风格一致），每次构建自动更新，无需手改
+val itzBuildDate = Date()
+val itzStamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(itzBuildDate)
 
 plugins {
     alias(libs.plugins.android.application)
@@ -24,8 +31,8 @@ val userKeystore = project.file(
 )
 val hasReleaseKeystore = userKeystore.exists() || localKeystore.exists()
 
-// 安装包命名：软件名+版本号（与 myDV 一致）
-val appVersionName = "1.2"
+// ★ITZ 自有版本：带编译日期，与另两个 App 版本名风格一致
+val appVersionName = "${libs.versions.itzVersion.get()}-ITZ-$itzStamp"
 
 // Robolectric 默认在测试运行时临时从 Maven Central 下载 android-all-instrumented 沙箱 jar，
 // CI 偶发下载失败会让整批 Robolectric 用例挂在 classMethod 阶段。改为 Gradle 解析并缓存，

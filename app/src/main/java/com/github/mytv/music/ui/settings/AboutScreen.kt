@@ -491,7 +491,7 @@ private fun UpdateCard(update: UpdateUiState, actions: MusicActions, progress: (
     val scheme = MaterialTheme.colorScheme
     val content = scheme.onTertiaryContainer
     val downloading = update.phase == UpdatePhase.Downloading || update.phase == UpdatePhase.Verifying
-    val ready = update.phase == UpdatePhase.Ready || update.phase == UpdatePhase.WaitingInstaller
+    val ready = update.phase == UpdatePhase.Ready
     val primaryColors = ButtonDefaults.buttonColors(containerColor = scheme.tertiary, contentColor = scheme.onTertiary)
     val tv = LocalAppWindow.current.isTv
     val installFocus = remember { FocusRequester() }
